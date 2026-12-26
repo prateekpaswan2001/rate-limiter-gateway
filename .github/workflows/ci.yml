@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: release
+            flags: ""
+          - name: asan-ubsan
+            flags: "-fsanitize=address,undefined"
+          - name: tsan
+            flags: "-fsanitize=thread"
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: >
+          cmake -S . -B build
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_FLAGS="${{ matrix.flags }}"
+          -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}"
+      - name: Build
+        run: cmake --build build -j4
+      - name: Test
+        run: cd build && ctest --output-on-failure
+
+  redis-integration:
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build gateway
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTS=OFF
+          cmake --build build -j4 --target gateway
+      - name: Smoke test distributed mode
+        run: |
+          ./build/gateway --port 18080 --capacity 3 --refill 1 \
+            --redis-host 127.0.0.1 --redis-port 6379 \
+            --lua scripts/token_bucket.lua &
+          sleep 2
+          codes=""
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" -H "X-Api-Key: ci-demo" http://127.0.0.1:18080/api/data)
+            codes="$codes $code"
+          done
+          echo "status codes:$codes"
+          test "$codes" = " 200 200 200 429 429"
